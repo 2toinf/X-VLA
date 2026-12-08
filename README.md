@@ -64,11 +64,13 @@ conda activate xvla-stable
 X-VLA inference also runs on Intel GPUs (for example Arc Pro B60) through PyTorch's XPU backend. Install the XPU build of PyTorch first, then the rest of the requirements:
 
 ```bash
-conda create -n XVLA python=3.10 -y
+conda create -n XVLA python=3.11 -y
 conda activate XVLA
-pip install torch torchvision --index-url https://download.pytorch.org/whl/xpu
+pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/xpu
 pip install -r requirements.txt
 ```
+
+These versions were tested together on an Intel Arc Pro B60: Python 3.11, `torch 2.15.0+xpu` and `torchvision 0.29.2+xpu`. The `torch 2.15.0` XPU wheels need Python 3.11 or newer.
 
 Start the inference server on the XPU (`--device auto`, the default, also picks the XPU when no CUDA GPU is present):
 
