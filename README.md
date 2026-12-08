@@ -235,6 +235,12 @@ python -m deploy --model_path /path/to/your/model
 
 This script automatically detects SLURM environment variables, launches distributed servers, and writes connection metadata to `info.json`.
 
+To serve with the optional [DuoRT](https://github.com/duort-project/duort) CUDA-Graph inference engine (supporting `bf16` / `fp8` action heads and optional asynchronous Florence-2 background conditioning while preserving the identical `POST /act` protocol):
+
+```bash
+python -m deploy --model_path 2toINF/X-VLA-Libero --backend duort --fast_precision bf16
+```
+
 ---
 
 ## ⚙️ Training / Fine-tuning on Custom Data
