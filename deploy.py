@@ -19,8 +19,6 @@ import os
 import os.path as osp
 import json
 import torch
-from models.modeling_xvla import XVLA
-from models.processing_xvla import XVLAProcessor
 import sys
 
 
@@ -48,6 +46,16 @@ def main():
     parser.add_argument("--host", default="0.0.0.0", type=str,
                         help="Host address for FastAPI server")
     parser.add_argument("--disable_slurm", action="store_true", default=False)
+    parser.add_argument("--backend", type=str, default="pytorch", choices=["pytorch", "duort"],
+                        help="Inference backend: eager PyTorch (default) or optional DuoRT CUDA-Graph engine")
+    parser.add_argument("--fast_precision", type=str, default="bf16", choices=["bf16", "fp8"],
+                        help="Action head precision when --backend duort is selected")
+    parser.add_argument("--steps", type=int, default=10,
+                        help="Compiled denoising step count when --backend duort is selected")
+    parser.add_argument("--async_slow", action="store_true", default=False,
+                        help="Refresh Florence-2 VLM features asynchronously in the background with --backend duort")
+    parser.add_argument("--slow_rate_hz", type=float, default=10.0,
+                        help="Target asynchronous VLM refresh rate (Hz) when --async_slow is enabled")
 
     args = parser.parse_args()
     os.makedirs(args.output_dir, exist_ok=True)
@@ -67,45 +75,67 @@ def main():
         device = torch.device(args.device)
     print(f"🧠 Using device: {device}")
 
-    # --------------------------------------------------------------------------
-    # Load processor (if available)
-    # --------------------------------------------------------------------------
     processor = None
-    try:
-        print("\n🧩 Loading XVLAProcessor...")
-        processor_path = args.processor_path if args.processor_path else args.model_path
-        processor =  XVLAProcessor.from_pretrained(processor_path)
-        print("✅ XVLAProcessor loaded successfully.")
-    except Exception as e:
-        print(f"⚠️ No processor found or failed to load: {e}")
-
-    # --------------------------------------------------------------------------
-    # Load model
-    # --------------------------------------------------------------------------
-    print("\n📦 Loading XVLA model from pretrained checkpoint...")
-    try:
-        model = XVLA.from_pretrained(
-            args.model_path,
-            trust_remote_code=True,
-            torch_dtype=torch.float32
-        ).to(device).to(torch.float32)
-        
+    if args.backend == "duort":
         if args.LoRA_path is not None:
-            print(f"🔸 Applying LoRA weights from {args.LoRA_path} ...")
-            from peft import PeftModel
-            model = PeftModel.from_pretrained(
-                model,
-                args.LoRA_path,
-                torch_dtype=torch.float32,
-            ).to(device)
-            
-            print("✅ LoRA weights applied successfully.")
-            
-            
-        print("✅ Model successfully loaded and moved to device.")
-    except Exception as e:
-        print(f"❌ Failed to load model: {e}")
-        return
+            raise ValueError(
+                "--LoRA_path is only supported with --backend pytorch; "
+                "merge LoRA weights into the checkpoint before running --backend duort."
+            )
+        from models.duort_runner import DuoRTXVLA
+
+        print(f"\n📦 Loading XVLA checkpoint into DuoRT ({args.fast_precision}, steps={args.steps})...")
+        model = DuoRTXVLA.from_pretrained(
+            args.model_path,
+            processor_path=args.processor_path,
+            device=device,
+            fast_precision=args.fast_precision,
+            steps=args.steps,
+            async_slow=args.async_slow,
+            slow_rate_hz=args.slow_rate_hz,
+        )
+        print("✅ DuoRT engine compiled and ready.")
+    else:
+        from models.modeling_xvla import XVLA
+        from models.processing_xvla import XVLAProcessor
+
+        # ----------------------------------------------------------------------
+        # Load processor (if available)
+        # ----------------------------------------------------------------------
+        try:
+            print("\n🧩 Loading XVLAProcessor...")
+            processor_path = args.processor_path if args.processor_path else args.model_path
+            processor = XVLAProcessor.from_pretrained(processor_path)
+            print("✅ XVLAProcessor loaded successfully.")
+        except Exception as e:
+            print(f"⚠️ No processor found or failed to load: {e}")
+
+        # ----------------------------------------------------------------------
+        # Load model
+        # ----------------------------------------------------------------------
+        print("\n📦 Loading XVLA model from pretrained checkpoint...")
+        try:
+            model = XVLA.from_pretrained(
+                args.model_path,
+                trust_remote_code=True,
+                torch_dtype=torch.float32
+            ).to(device).to(torch.float32)
+
+            if args.LoRA_path is not None:
+                print(f"🔸 Applying LoRA weights from {args.LoRA_path} ...")
+                from peft import PeftModel
+                model = PeftModel.from_pretrained(
+                    model,
+                    args.LoRA_path,
+                    torch_dtype=torch.float32,
+                ).to(device)
+
+                print("✅ LoRA weights applied successfully.")
+
+            print("✅ Model successfully loaded and moved to device.")
+        except Exception as e:
+            print(f"❌ Failed to load model: {e}")
+            return
 
     # --------------------------------------------------------------------------
     # SLURM environment detection
@@ -140,6 +170,8 @@ def main():
 
     # --- Check existence before writing ---
     if osp.exists(info_path):
+        if hasattr(model, "close"):
+            model.close()
         print(f"❌ Error: {info_path} already exists. "
             f"This usually means another server is still running or the previous job did not clean up properly.")
         print("👉 Please remove it manually or use a different --output_dir.")
@@ -151,6 +183,8 @@ def main():
             json.dump(infos, f, indent=4)
         print(f"📝 Server info written to {info_path}")
     except Exception as e:
+        if hasattr(model, "close"):
+            model.close()
         print(f"⚠️ Failed to write {info_path}: {e}")
         sys.exit(1)
 
@@ -167,6 +201,9 @@ def main():
         print("\n🛑 Server stopped manually.")
     except Exception as e:
         print(f"❌ Server failed to start: {e}")
+    finally:
+        if hasattr(model, "close"):
+            model.close()
 
 
 if __name__ == "__main__":
