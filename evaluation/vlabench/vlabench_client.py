@@ -118,7 +118,7 @@ class ClientModel():
             # proprio
             proprio = obs['ee_state'] # np.ndarray with shape (1, 8)
             ee_pos, ee_quat, gripper = proprio[:3], proprio[3:7], proprio[7:8]
-            ee_6d = np.array(quat_to_rotate6d(ee_quat))
+            ee_6d = np.array(quat_to_rotate6d(ee_quat[[1, 2, 3, 0]]))
             ee_pos -= np.array([0, -0.4, 0.78])
             ee_state = np.concatenate([ee_pos, ee_6d, gripper], axis=0)
             proprio = np.concatenate([ee_state, np.zeros_like(ee_state)], axis=0).copy()
